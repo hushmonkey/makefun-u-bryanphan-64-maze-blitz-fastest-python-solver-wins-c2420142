@@ -1,17 +1,13 @@
 import os
 import sys
-from collections import deque
 
-_T = bytes(1 if i == 35 else 0 for i in range(256))
+# '#' -> '1', everything else -> '0'. int(ascii, 2) packs cell 0 at the MSB;
+# the reversed layout is graph-isomorphic, so BFS results are unchanged.
+_T = bytes(49 if i == 35 else 48 for i in range(256))
 
 
 def _wall(padded):
-    # translate: '#' -> 1, else 0 (one byte per cell). int.from_bytes puts
-    # cell i's bit at position 8*i; bin()[::-1][::8] picks every 8th bit,
-    # giving cell 0 first, so int(..., 2) on the reversed string packs it.
-    sp = int.from_bytes(bytes(padded).translate(_T), "little")
-    s = bin(sp)[2:][::-1][::8]
-    return int(s[::-1], 2) if s else 0
+    return int(bytes(padded).translate(_T), 2)
 
 
 def _solve_bits(wall, full, sbit, ebit, w):
@@ -43,36 +39,78 @@ def _solve_bits(wall, full, sbit, ebit, w):
 
 
 def _solve_flat(flat, w, s, e):
-    # Bidirectional cell BFS: wins on corridor mazes (long answers, thin
-    # frontiers) where bitset shifts pay full-width cost per layer.
-    seen_s = bytearray(len(flat))
-    seen_e = bytearray(len(flat))
-    seen_s[s] = 1
-    seen_e[e] = 1
-    qs = deque((s,))
-    qe = deque((e,))
+    # Bidirectional cell BFS with list queues (head index): wins on corridor
+    # mazes (long answers, thin frontiers) where bitset shifts pay full-width
+    # cost per layer, e.g. a serpentine path through an open-width grid.
+    ss = bytearray(len(flat))
+    se = bytearray(len(flat))
+    ss[s] = 1
+    se[e] = 1
+    qs = [s]
+    qe = [e]
+    hs = he = 0
     ds = de = 0
-    while qs and qe:
-        if len(qs) <= len(qe):
+    while hs < len(qs) and he < len(qe):
+        if len(qs) - hs <= len(qe) - he:
             ds += 1
-            for _ in range(len(qs)):
-                x = qs.popleft()
-                for nb in (x - 1, x + 1, x - w, x + w):
-                    if flat[nb] != 35 and not seen_s[nb]:
-                        if seen_e[nb]:
-                            return ds + de
-                        seen_s[nb] = 1
-                        qs.append(nb)
+            end = len(qs)
+            while hs < end:
+                x = qs[hs]
+                hs += 1
+                nb = x - 1
+                if not ss[nb] and flat[nb] != 35:
+                    if se[nb]:
+                        return ds + de
+                    ss[nb] = 1
+                    qs.append(nb)
+                nb = x + 1
+                if not ss[nb] and flat[nb] != 35:
+                    if se[nb]:
+                        return ds + de
+                    ss[nb] = 1
+                    qs.append(nb)
+                nb = x - w
+                if not ss[nb] and flat[nb] != 35:
+                    if se[nb]:
+                        return ds + de
+                    ss[nb] = 1
+                    qs.append(nb)
+                nb = x + w
+                if not ss[nb] and flat[nb] != 35:
+                    if se[nb]:
+                        return ds + de
+                    ss[nb] = 1
+                    qs.append(nb)
         else:
             de += 1
-            for _ in range(len(qe)):
-                x = qe.popleft()
-                for nb in (x - 1, x + 1, x - w, x + w):
-                    if flat[nb] != 35 and not seen_e[nb]:
-                        if seen_s[nb]:
-                            return ds + de
-                        seen_e[nb] = 1
-                        qe.append(nb)
+            end = len(qe)
+            while he < end:
+                x = qe[he]
+                he += 1
+                nb = x - 1
+                if not se[nb] and flat[nb] != 35:
+                    if ss[nb]:
+                        return de + ds
+                    se[nb] = 1
+                    qe.append(nb)
+                nb = x + 1
+                if not se[nb] and flat[nb] != 35:
+                    if ss[nb]:
+                        return de + ds
+                    se[nb] = 1
+                    qe.append(nb)
+                nb = x - w
+                if not se[nb] and flat[nb] != 35:
+                    if ss[nb]:
+                        return de + ds
+                    se[nb] = 1
+                    qe.append(nb)
+                nb = x + w
+                if not se[nb] and flat[nb] != 35:
+                    if ss[nb]:
+                        return de + ds
+                    se[nb] = 1
+                    qe.append(nb)
     return -1
 
 
@@ -93,9 +131,9 @@ def _answers(data):
         openc = 0
         for line in rows:
             openc += c - line.count(b"#")
-        # Corridors: openings under half the grid and a decent size mean
-        # frontiers stay thin; flat cell BFS then beats full-width shifts.
-        if total >= 2000 and openc * 2 < total:
+        # Corridors: openings under half the grid mean frontiers stay thin;
+        # flat cell BFS then beats full-width shifts by a wide margin.
+        if openc * 2 < total:
             flat = bytearray(b"#" * ((r + 2) * w))
             s = e = -1
             for row, line in enumerate(rows):
@@ -110,17 +148,19 @@ def _answers(data):
             ans = _solve_flat(flat, w, s, e)
         else:
             padded = bytearray(b"#" * (r * w))
-            sbit = ebit = 0
+            sidx = eidx = -1
             for row, line in enumerate(rows):
                 base = row * w + 1
                 padded[base:base + c] = line
                 p = line.find(b"S")
                 if p >= 0:
-                    sbit = 1 << (base + p)
+                    sidx = base + p
                 p = line.find(b"E")
                 if p >= 0:
-                    ebit = 1 << (base + p)
-            ans = _solve_bits(_wall(padded), (1 << (r * w)) - 1, sbit, ebit, w)
+                    eidx = base + p
+            n = r * w
+            ans = _solve_bits(_wall(padded), (1 << n) - 1,
+                              1 << (n - 1 - sidx), 1 << (n - 1 - eidx), w)
         out.append(str(ans).encode())
     return b"\n".join(out) + b"\n"
 
